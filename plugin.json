@@ -1,0 +1,12 @@
+{
+  "name": "media-player",
+  "displayName": "Media Player",
+  "version": "1.1.0",
+  "description": "Local zero-limit HTTP 206 streaming media player inside Antigravity for large 4K videos, audio masters, and studio alpha MOV overlays without the 20MB viewer cap.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open the latest rendered 4K video and soundtrack in Media Player",
+    "Preview all video files in the current workspace folder in Media Player",
+    "Compare two audio or video versions side by side in Media Player"
+  ]
+}

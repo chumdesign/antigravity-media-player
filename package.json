@@ -1,0 +1,20 @@
+{
+  "name": "antigravity-media-player",
+  "version": "1.1.0",
+  "description": "Local zero-limit HTTP 206 streaming Media Player plugin (MCP App) for Google Antigravity IDE — stream 4K MP4, ProRes/qtrle alpha MOV overlays, and WAV masters with no 20 MB cap.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:ui": "node build-ui.mjs",
+    "postinstall": "node build-ui.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "latest",
+    "@modelcontextprotocol/ext-apps": "latest",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}
