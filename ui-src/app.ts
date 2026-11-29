@@ -429,7 +429,34 @@ function renderPlaylist() {
   });
 }
 
-async function loadActiveMedia(autoplay = true, startTime = 0) {
+function buildStreamUrl(baseUrl: string, item: MediaItem, params: Record<string, string> = {}): string {
+  const u = new URL(baseUrl);
+  u.searchParams.set("path", item.path);
+  for (const [k, v] of Object.entries(params)) {
+    u.searchParams.set(k, v);
+  }
+  return u.toString();
+}
+
+async function recoverMediaItem(item: MediaItem): Promise<MediaItem | null> {
+  if (!item.path) return null;
+  try {
+    const payload = await callBackend("add", item.path);
+    if (!payload || !Array.isArray(payload.items)) return null;
+    if (payload.streamOrigin) state.streamOrigin = payload.streamOrigin;
+    const match = payload.items.find(
+      (it) => it.id === item.id || it.path.toLowerCase() === item.path.toLowerCase()
+    );
+    if (match) {
+      const idx = state.items.findIndex((it) => it.id === item.id);
+      if (idx >= 0) state.items[idx] = match;
+      return match;
+    }
+  } catch {}
+  return null;
+}
+
+async function loadActiveMedia(autoplay = true, startTime = 0, retried = false) {
   const token = ++state.loadingToken;
   const item = getActiveItem();
   const videoEl = $<HTMLVideoElement>("video-el");
@@ -468,12 +495,23 @@ async function loadActiveMedia(autoplay = true, startTime = 0) {
     $<HTMLDivElement>("audio-sub").textContent = `${item.sizeLabel} · ${item.codec.toUpperCase()} · ${fmtTime(item.duration, 24)}`;
     state.currentSrcMode = "direct";
     setStatus(`Direct 206 · ${item.sizeLabel}`, "ok");
-    audioEl.src = item.directUrl;
+    audioEl.src = buildStreamUrl(item.directUrl, item);
     audioEl.playbackRate = state.playbackRate;
     audioEl.loop = state.loop;
     audioEl.volume = state.volume;
     audioEl.muted = state.muted;
     audioEl.load();
+    audioEl.addEventListener(
+      "error",
+      async () => {
+        if (token !== state.loadingToken || retried) return;
+        const recovered = await recoverMediaItem(item);
+        if (recovered && token === state.loadingToken) {
+          await loadActiveMedia(autoplay, startTime, true);
+        }
+      },
+      { once: true }
+    );
     if (startTime > 0) {
       audioEl.addEventListener(
         "loadedmetadata",
@@ -503,12 +541,19 @@ async function loadActiveMedia(autoplay = true, startTime = 0) {
     overlayMsg.style.display = "none";
     state.currentSrcMode = "direct";
     setStatus(`Direct 206 · ${item.sizeLabel}`, "ok");
-    videoEl.src = item.directUrl;
+    videoEl.src = buildStreamUrl(item.directUrl, item);
     videoEl.load();
 
     const onError = async () => {
       if (token !== state.loadingToken) return;
-      await loadTranscodedVideo(item, token, autoplay, startTime);
+      if (!retried) {
+        const recovered = await recoverMediaItem(item);
+        if (recovered && token === state.loadingToken) {
+          await loadActiveMedia(autoplay, startTime, true);
+          return;
+        }
+      }
+      await loadTranscodedVideo(item, token, autoplay, startTime, retried);
     };
     videoEl.addEventListener("error", onError, { once: true });
 
@@ -530,14 +575,15 @@ async function loadActiveMedia(autoplay = true, startTime = 0) {
     return;
   }
 
-  await loadTranscodedVideo(item, token, autoplay, startTime);
+  await loadTranscodedVideo(item, token, autoplay, startTime, retried);
 }
 
 async function loadTranscodedVideo(
   item: MediaItem,
   token: number,
   autoplay: boolean,
-  startTime: number
+  startTime: number,
+  retried = false
 ) {
   const videoEl = $<HTMLVideoElement>("video-el");
   const overlayMsg = $<HTMLDivElement>("stage-overlay");
@@ -549,7 +595,7 @@ async function loadTranscodedVideo(
   setStatus("Preparing stream…", "busy");
 
   try {
-    const resp = await fetch(`${item.prepareUrl}?bg=${encodeURIComponent(state.bg)}`);
+    const resp = await fetch(buildStreamUrl(item.prepareUrl, item, { bg: state.bg }));
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = (await resp.json()) as {
       mode: "cached" | "live";
@@ -585,13 +631,23 @@ async function loadTranscodedVideo(
       state.liveOffset = Math.max(0, startTime);
       state.currentSrcMode = "live";
       setStatus(`Live FFmpeg · ${item.sizeLabel}`, "ok");
-      videoEl.src = `${item.liveUrl}?bg=${encodeURIComponent(state.bg)}&t=${state.liveOffset.toFixed(2)}`;
+      videoEl.src = buildStreamUrl(item.liveUrl, item, {
+        bg: state.bg,
+        t: state.liveOffset.toFixed(2),
+      });
       videoEl.playbackRate = state.playbackRate;
       videoEl.load();
       if (autoplay) videoEl.play().catch(() => {});
     }
   } catch (err) {
     if (token !== state.loadingToken) return;
+    if (!retried) {
+      const recovered = await recoverMediaItem(item);
+      if (recovered && token === state.loadingToken) {
+        await loadTranscodedVideo(recovered, token, autoplay, startTime, true);
+        return;
+      }
+    }
     overlayMsg.style.display = "flex";
     overlayText.textContent = `Stream error: ${String(err)}`;
     setStatus("Playback error", "err");
@@ -612,7 +668,10 @@ function seekTo(targetSec: number) {
   const videoEl = $<HTMLVideoElement>("video-el");
   if (state.isLiveMode) {
     state.liveOffset = clamped;
-    videoEl.src = `${item.liveUrl}?bg=${encodeURIComponent(state.bg)}&t=${clamped.toFixed(2)}`;
+    videoEl.src = buildStreamUrl(item.liveUrl, item, {
+      bg: state.bg,
+      t: clamped.toFixed(2),
+    });
     videoEl.load();
     videoEl.play().catch(() => {});
   } else {

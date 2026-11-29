@@ -20,6 +20,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_URI = "ui://media-player/app.html";
 const HTML_PATH = path.join(__dirname, "dist", "app.html");
 const CACHE_DIR = path.join(os.tmpdir(), "agy-media-player-cache");
+const REGISTRY_PATH = path.join(CACHE_DIR, "registry.json");
+const SESSION_PATH = path.join(CACHE_DIR, "session.json");
 fs.mkdirSync(CACHE_DIR, { recursive: true });
 
 const VIDEO_EXTS = new Set([".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".mxf"]);
@@ -187,6 +189,105 @@ function expandInputPaths(rawPaths) {
   return [...new Set(resolved)];
 }
 
+function readJsonSafe(filePath, fallback) {
+  try {
+    if (!fs.existsSync(filePath)) return fallback;
+    const raw = fs.readFileSync(filePath, "utf-8");
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonSafe(filePath, data) {
+  try {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+    const tmp = `${filePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(data), "utf-8");
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    console.error(`[media-player] failed to persist ${path.basename(filePath)}: ${err.message}`);
+  }
+}
+
+function hydrateItem(meta) {
+  return {
+    ...meta,
+    directUrl: `${sessionState.streamOrigin}/media/${meta.id}`,
+    prepareUrl: `${sessionState.streamOrigin}/prepare/${meta.id}`,
+    liveUrl: `${sessionState.streamOrigin}/live/${meta.id}`,
+  };
+}
+
+function persistRegistryEntries(items) {
+  if (!items || items.length === 0) return;
+  const reg = readJsonSafe(REGISTRY_PATH, {});
+  for (const it of items) {
+    const { directUrl, prepareUrl, liveUrl, ...meta } = it;
+    reg[it.id] = meta;
+  }
+  // Keep registry bounded to the most recent 500 entries
+  const keys = Object.keys(reg);
+  if (keys.length > 500) {
+    for (const k of keys.slice(0, keys.length - 500)) delete reg[k];
+  }
+  writeJsonSafe(REGISTRY_PATH, reg);
+}
+
+function saveSessionState() {
+  writeJsonSafe(SESSION_PATH, {
+    title: sessionState.title,
+    activeIndex: sessionState.activeIndex,
+    paths: sessionState.items.map((it) => it.path),
+  });
+}
+
+function restoreLastSession() {
+  const saved = readJsonSafe(SESSION_PATH, null);
+  if (!saved || !Array.isArray(saved.paths) || saved.paths.length === 0) return;
+  const reg = readJsonSafe(REGISTRY_PATH, {});
+  if (saved.title) sessionState.title = saved.title;
+  for (const fp of saved.paths) {
+    if (!fp || typeof fp !== "string" || !fs.existsSync(fp)) continue;
+    const key = fp.toLowerCase();
+    const id = crypto.createHash("sha1").update(key).digest("hex").slice(0, 14);
+    const meta = reg[id];
+    if (!meta) continue;
+    const item = hydrateItem(meta);
+    sessionState.items.push(item);
+    sessionState.byId.set(id, item);
+    sessionState.byPath.set(key, item);
+  }
+  sessionState.activeIndex = Math.max(
+    0,
+    Math.min(Number(saved.activeIndex || 0), Math.max(0, sessionState.items.length - 1))
+  );
+}
+
+async function resolveMediaItem(id, pathHint) {
+  const inMem = sessionState.byId.get(id);
+  if (inMem && fs.existsSync(inMem.path)) return inMem;
+
+  const reg = readJsonSafe(REGISTRY_PATH, {});
+  const fromReg = reg[id];
+  if (fromReg && fromReg.path && fs.existsSync(fromReg.path)) {
+    const item = hydrateItem(fromReg);
+    sessionState.byId.set(id, item);
+    sessionState.byPath.set(item.path.toLowerCase(), item);
+    return item;
+  }
+
+  if (pathHint && typeof pathHint === "string") {
+    const cleaned = path.resolve(pathHint.trim().replace(/^["']|["']$/g, ""));
+    if (fs.existsSync(cleaned) && fs.statSync(cleaned).isFile()) {
+      await registerPaths([cleaned], { replace: false });
+      return sessionState.byId.get(id) || sessionState.byPath.get(cleaned.toLowerCase()) || null;
+    }
+  }
+  return null;
+}
+
 async function registerPaths(rawPaths, { replace = false, title } = {}) {
   if (title) sessionState.title = title;
   const files = expandInputPaths(rawPaths);
@@ -197,6 +298,7 @@ async function registerPaths(rawPaths, { replace = false, title } = {}) {
   }
 
   let firstAddedIdx = -1;
+  const addedItems = [];
   for (const fp of files) {
     const key = fp.toLowerCase();
     if (sessionState.byPath.has(key)) {
@@ -208,19 +310,16 @@ async function registerPaths(rawPaths, { replace = false, title } = {}) {
     }
     const meta = await probeMedia(fp);
     const id = crypto.createHash("sha1").update(key).digest("hex").slice(0, 14);
-    const item = {
-      id,
-      ...meta,
-      directUrl: `${sessionState.streamOrigin}/media/${id}`,
-      prepareUrl: `${sessionState.streamOrigin}/prepare/${id}`,
-      liveUrl: `${sessionState.streamOrigin}/live/${id}`,
-    };
+    const item = hydrateItem({ id, ...meta });
     sessionState.items.push(item);
     sessionState.byId.set(id, item);
     sessionState.byPath.set(key, item);
+    addedItems.push(item);
     if (firstAddedIdx === -1) firstAddedIdx = sessionState.items.length - 1;
   }
 
+  persistRegistryEntries(addedItems);
+  saveSessionState();
   return { addedCount: files.length, firstAddedIdx };
 }
 
@@ -422,6 +521,7 @@ function startStreamServer() {
           sessionState.byId.delete(removed.id);
           sessionState.byPath.delete(removed.path.toLowerCase());
           sessionState.activeIndex = Math.max(0, Math.min(sessionState.activeIndex, sessionState.items.length - 1));
+          saveSessionState();
         }
         res.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
         res.end(JSON.stringify(makePayload(false)));
@@ -440,7 +540,7 @@ function startStreamServer() {
 
       // 1. Direct zero-copy HTTP 206 byte-range streaming
       if (parts[0] === "media" && parts[1]) {
-        const item = sessionState.byId.get(parts[1]);
+        const item = await resolveMediaItem(parts[1], url.searchParams.get("path"));
         if (!item) {
           res.writeHead(404, { "Access-Control-Allow-Origin": "*" });
           res.end("Unknown media id");
@@ -453,7 +553,7 @@ function startStreamServer() {
 
       // 2. Prepare fast H.264 stream (cached <= 120s, live > 120s)
       if (parts[0] === "prepare" && parts[1]) {
-        const item = sessionState.byId.get(parts[1]);
+        const item = await resolveMediaItem(parts[1], url.searchParams.get("path"));
         if (!item) {
           res.writeHead(404, { "Access-Control-Allow-Origin": "*" });
           res.end("Unknown media id");
@@ -476,11 +576,13 @@ function startStreamServer() {
             res.end(JSON.stringify({ error: err.message }));
           }
         } else {
+          const liveUrl = new URL(`${sessionState.streamOrigin}/live/${item.id}`);
+          liveUrl.searchParams.set("path", item.path);
           res.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
           res.end(
             JSON.stringify({
               mode: "live",
-              streamUrl: `${sessionState.streamOrigin}/live/${item.id}`,
+              streamUrl: liveUrl.toString(),
             })
           );
         }
@@ -496,7 +598,7 @@ function startStreamServer() {
 
       // 4. Live fragmented MP4 FFmpeg stream for huge non-browser codecs (> 120s)
       if (parts[0] === "live" && parts[1]) {
-        const item = sessionState.byId.get(parts[1]);
+        const item = await resolveMediaItem(parts[1], url.searchParams.get("path"));
         if (!item) {
           res.writeHead(404, { "Access-Control-Allow-Origin": "*" });
           res.end("Unknown media id");
@@ -629,6 +731,7 @@ function makePayload(autoplay = true) {
 }
 
 const { server: httpServer } = await startStreamServer();
+restoreLastSession();
 
 const mcp = new McpServer({
   name: "media-player",
@@ -762,6 +865,7 @@ mcp.registerTool(
       sessionState.byId.delete(removed.id);
       sessionState.byPath.delete(removed.path.toLowerCase());
       sessionState.activeIndex = Math.max(0, Math.min(sessionState.activeIndex, sessionState.items.length - 1));
+      saveSessionState();
     }
     const payload = makePayload(false);
     return {

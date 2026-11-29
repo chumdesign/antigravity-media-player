@@ -5,7 +5,9 @@ description: Open and stream large local video/audio files (>20 MB, 4K MP4, WAV,
 
 # Media Player (Zero-Limit Local Streaming inside Antigravity)
 
-Use this skill whenever the user wants to watch, listen to, compare, or preview local video or audio files — especially files larger than 20 MB (`4K MP4`, `WAV`, `ProRes`/`qtrle` `.mov` overlays) that Antigravity's built-in `file:///` viewer refuses to open.
+Use this skill whenever the user wants to watch, listen to, compare, or preview local video or audio files — **AND proactively at the end of any task that renders, exports, muxes, or downloads a video/audio file (`> 20 MB`, `4K MP4`, `WAV`, `ProRes`/`qtrle` `.mov` overlays)** that Antigravity's built-in `file:///` viewer refuses to open (`File exceeds display limit`).
+
+Never hand the user a bare `[video.mp4](file:///...)` link for files `> 20 MB` as the primary way to inspect them — format the path in backticks (`` `H:/path/to/file.mp4` ``) and call `open_media_player` directly.
 
 ## Usage
 Call the MCP tool `open_media_player` from the `media-player_player` server:
