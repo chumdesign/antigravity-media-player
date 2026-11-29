@@ -1224,6 +1224,12 @@ const html = `<!DOCTYPE html>
           <span id="status-dot" aria-hidden="true"></span>
           <span id="status-text">Ready</span>
         </span>
+        <button id="btn-reveal" class="open-toggle" type="button" title="Show file in Explorer" aria-label="Show file in Explorer" disabled>
+          <svg class="ico" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 4.3a1.3 1.3 0 0 1 1.3-1.3h2.8l1.3 1.5h5.3A1.3 1.3 0 0 1 14 5.8v5.9a1.3 1.3 0 0 1-1.3 1.3H3.3A1.3 1.3 0 0 1 2 11.7V4.3Z"/>
+          </svg>
+          <span class="open-label">Folder</span>
+        </button>
         <button id="btn-popout" class="open-toggle" type="button" title="Open fullscreen on entire monitor (Chrome)" aria-label="Open fullscreen on entire monitor">
           <svg class="ico" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M9.5 2.5h4v4M13.5 2.5 8 8"/>

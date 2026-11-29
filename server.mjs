@@ -538,6 +538,22 @@ function startStreamServer() {
         return;
       }
 
+      if (url.pathname === "/api/reveal") {
+        const id = url.searchParams.get("id") || "";
+        const pathHint = url.searchParams.get("path") || "";
+        const item = id ? await resolveMediaItem(id, pathHint) : null;
+        const targetPath = item?.path || (pathHint ? path.resolve(pathHint.trim().replace(/^["']|["']$/g, "")) : "");
+        if (!targetPath || !fs.existsSync(targetPath)) {
+          res.writeHead(404, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+          res.end(JSON.stringify({ ok: false, error: "File not found" }));
+          return;
+        }
+        revealInFileManager(targetPath);
+        res.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+        res.end(JSON.stringify({ ok: true, path: targetPath }));
+        return;
+      }
+
       // 1. Direct zero-copy HTTP 206 byte-range streaming
       if (parts[0] === "media" && parts[1]) {
         const item = await resolveMediaItem(parts[1], url.searchParams.get("path"));
@@ -679,6 +695,23 @@ function startStreamServer() {
     });
     server.listen(preferredPort, "127.0.0.1", onListening);
   });
+}
+
+function revealInFileManager(targetPath) {
+  const resolved = path.resolve(targetPath);
+  if (process.platform === "win32") {
+    const child = spawn("explorer.exe", [`/select,"${resolved}"`], {
+      detached: true,
+      stdio: "ignore",
+      windowsVerbatimArguments: true,
+    });
+    child.unref();
+  } else if (process.platform === "darwin") {
+    spawn("open", ["-R", resolved], { detached: true, stdio: "ignore" }).unref();
+  } else {
+    const dir = fs.statSync(resolved).isDirectory() ? resolved : path.dirname(resolved);
+    spawn("xdg-open", [dir], { detached: true, stdio: "ignore" }).unref();
+  }
 }
 
 function launchPopoutWindow({ idx = 0, t = 0, bg = "dark" } = {}) {
@@ -892,6 +925,34 @@ mcp.registerTool(
     return {
       content: [{ type: "text", text: `Opened fullscreen monitor window: ${launchedUrl}` }],
       structuredContent: { ok: true, url: launchedUrl },
+    };
+  }
+);
+
+mcp.registerTool(
+  "reveal_in_folder",
+  {
+    title: "Reveal media in folder",
+    description: "App-only tool: open the OS file manager (Explorer/Finder) and select the active media file.",
+    inputSchema: z.object({
+      id: z.string().optional(),
+      path: z.string().optional(),
+    }),
+    _meta: { ui: { visibility: ["app"] } },
+  },
+  async ({ id = "", path: pathHint = "" } = {}) => {
+    const item = id ? await resolveMediaItem(id, pathHint) : null;
+    const targetPath = item?.path || (pathHint ? path.resolve(pathHint.trim().replace(/^["']|["']$/g, "")) : "");
+    if (!targetPath || !fs.existsSync(targetPath)) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: "Media file not found on disk" }],
+      };
+    }
+    revealInFileManager(targetPath);
+    return {
+      content: [{ type: "text", text: `Revealed in folder: ${targetPath}` }],
+      structuredContent: { ok: true, path: targetPath },
     };
   }
 );

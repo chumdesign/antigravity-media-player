@@ -326,6 +326,10 @@ function renderHeaderAndMeta() {
   const item = getActiveItem();
   const metaBar = $<HTMLDivElement>("meta-bar");
   const bgRow = $<HTMLDivElement>("alpha-bg-row");
+  const revealBtn = $<HTMLButtonElement>("btn-reveal");
+  revealBtn.disabled = !item;
+  revealBtn.style.opacity = item ? "1" : "0.45";
+  revealBtn.style.pointerEvents = item ? "auto" : "none";
 
   syncAddDrawer();
 
@@ -1066,6 +1070,37 @@ function wireControls() {
       state.bg = nextBg;
       void loadActiveMedia(true, t);
     });
+  });
+
+  // Reveal in Explorer / Finder button
+  $<HTMLButtonElement>("btn-reveal").addEventListener("click", async () => {
+    const item = getActiveItem();
+    if (!item) return;
+    const origin = state.streamOrigin || "http://127.0.0.1:47821";
+    const q = new URLSearchParams({ id: item.id, path: item.path });
+    setStatus("Opening folder…", "busy");
+    if (!isStandaloneHttp) {
+      try {
+        await app.callServerTool({
+          name: "reveal_in_folder",
+          arguments: { id: item.id, path: item.path },
+        });
+        setStatus("Folder opened", "ok");
+        return;
+      } catch {
+        // Fallback to HTTP endpoint if MCP server hasn't reloaded yet
+      }
+    }
+    try {
+      const resp = await fetch(`${origin}/api/reveal?${q.toString()}`);
+      if (resp.ok) {
+        setStatus("Folder opened", "ok");
+      } else {
+        setStatus(`Folder error: HTTP ${resp.status}`, "err");
+      }
+    } catch (err) {
+      setStatus(`Folder error: ${String(err)}`, "err");
+    }
   });
 
   // Popout Full Monitor button (hidden when already in standalone browser window)
