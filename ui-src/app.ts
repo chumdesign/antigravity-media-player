@@ -1009,6 +1009,53 @@ function wireControls() {
     });
   });
 
+  // Popout Full Monitor button (hidden when already in standalone browser window)
+  const popoutBtn = $<HTMLButtonElement>("btn-popout");
+  if (isStandaloneHttp) {
+    popoutBtn.style.display = "none";
+  } else {
+    popoutBtn.addEventListener("click", async () => {
+      const t = getEffectiveTime();
+      const idx = state.activeIndex;
+      const bg = state.bg;
+      videoEl.pause();
+      audioEl.pause();
+      const origin = state.streamOrigin || "http://127.0.0.1:47821";
+      const q = new URLSearchParams({
+        idx: String(idx),
+        t: t.toFixed(2),
+        bg,
+        fs: "1",
+      });
+      const fallbackUrl = `${origin}/?${q.toString()}`;
+      setStatus("Opening full monitor…", "busy");
+      try {
+        await app.callServerTool({
+          name: "popout_player",
+          arguments: { idx, t, bg },
+        });
+        setStatus("Opened in Chrome", "ok");
+        return;
+      } catch {
+        // Fallback if MCP server process hasn't reloaded yet
+      }
+      try {
+        const resp = await fetch(`${origin}/api/popout?${q.toString()}`);
+        if (resp.ok) {
+          setStatus("Opened in Chrome", "ok");
+          return;
+        }
+      } catch {}
+      try {
+        await app.openLink({ url: fallbackUrl });
+        setStatus("Opened in browser", "ok");
+      } catch {
+        window.open(fallbackUrl, "_blank", "noopener");
+        setStatus("Opened in browser", "ok");
+      }
+    });
+  }
+
   // Collapsible Open Path drawer
   $<HTMLButtonElement>("btn-toggle-add").addEventListener("click", () => toggleAddDrawer());
   $<HTMLButtonElement>("btn-close-add").addEventListener("click", () => toggleAddDrawer(false));
@@ -1143,6 +1190,9 @@ wireControls();
       const params = new URLSearchParams(window.location.search);
       const openTarget = params.get("open");
       const bgParam = params.get("bg");
+      const idxParam = params.get("idx");
+      const tParam = params.get("t");
+      const fsParam = params.get("fs");
       if (
         bgParam === "dark" ||
         bgParam === "checker" ||
@@ -1151,10 +1201,34 @@ wireControls();
       ) {
         state.bg = bgParam;
       }
+      if (fsParam === "1" || fsParam === "true") {
+        document.body.classList.add("theater-fs");
+        syncFullscreenButton();
+      }
       const payload = openTarget
         ? await callBackend("open", openTarget)
         : await callBackend("get");
-      if (payload) applyPayload(payload, true);
+      if (payload) {
+        if (idxParam !== null && Number.isFinite(Number(idxParam))) {
+          payload.activeIndex = Math.max(
+            0,
+            Math.min(Number(idxParam), Math.max(0, payload.items.length - 1))
+          );
+        }
+        const startSec = tParam !== null && Number.isFinite(Number(tParam)) ? Math.max(0, Number(tParam)) : 0;
+        if (startSec > 0) {
+          state.streamOrigin = payload.streamOrigin || state.streamOrigin;
+          state.title = payload.title || state.title;
+          state.items = payload.items || [];
+          state.activeIndex = payload.activeIndex;
+          if (state.items.length > 0 && state.addDrawerManual === null) {
+            state.addDrawerManual = false;
+          }
+          void loadActiveMedia(true, startSec);
+        } else {
+          applyPayload(payload, true);
+        }
+      }
     } catch (err) {
       setStatus(`Load error: ${String(err)}`, "err");
     }

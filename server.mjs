@@ -255,6 +255,7 @@ function transcodeToCache(item, bg) {
   }
 
   const startMs = Date.now();
+  fs.mkdirSync(CACHE_DIR, { recursive: true });
   const promise = new Promise((resolve, reject) => {
     const tmpMp4 = `${outMp4}.part.mp4`;
     const args = ["-hide_banner", "-loglevel", "error", "-y", "-i", item.path];
@@ -427,6 +428,16 @@ function startStreamServer() {
         return;
       }
 
+      if (url.pathname === "/api/popout") {
+        const idx = Math.max(0, Number(url.searchParams.get("idx") ?? sessionState.activeIndex) || 0);
+        const t = Math.max(0, Number(url.searchParams.get("t") || 0) || 0);
+        const bg = url.searchParams.get("bg") || "dark";
+        const launchedUrl = launchPopoutWindow({ idx, t, bg });
+        res.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+        res.end(JSON.stringify({ ok: true, url: launchedUrl }));
+        return;
+      }
+
       // 1. Direct zero-copy HTTP 206 byte-range streaming
       if (parts[0] === "media" && parts[1]) {
         const item = sessionState.byId.get(parts[1]);
@@ -566,6 +577,45 @@ function startStreamServer() {
     });
     server.listen(preferredPort, "127.0.0.1", onListening);
   });
+}
+
+function launchPopoutWindow({ idx = 0, t = 0, bg = "dark" } = {}) {
+  const q = new URLSearchParams({
+    idx: String(idx),
+    t: t.toFixed(2),
+    bg,
+    fs: "1",
+  });
+  const targetUrl = `${sessionState.streamOrigin}/?${q.toString()}`;
+  if (process.platform === "win32") {
+    const chromeCandidates = [
+      path.join(process.env["ProgramFiles"] || "C:\\Program Files", "Google", "Chrome", "Application", "chrome.exe"),
+      path.join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Google", "Chrome", "Application", "chrome.exe"),
+      path.join(process.env["LOCALAPPDATA"] || "", "Google", "Chrome", "Application", "chrome.exe"),
+      path.join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Microsoft", "Edge", "Application", "msedge.exe"),
+    ];
+    const browserExe = chromeCandidates.find((p) => p && fs.existsSync(p));
+    if (browserExe) {
+      const child = spawn(browserExe, [`--app=${targetUrl}`, "--start-fullscreen"], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: false,
+      });
+      child.unref();
+    } else {
+      const child = spawn("cmd.exe", ["/c", "start", "", targetUrl], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      child.unref();
+    }
+  } else if (process.platform === "darwin") {
+    spawn("open", [targetUrl], { detached: true, stdio: "ignore" }).unref();
+  } else {
+    spawn("xdg-open", [targetUrl], { detached: true, stdio: "ignore" }).unref();
+  }
+  return targetUrl;
 }
 
 function makePayload(autoplay = true) {
@@ -717,6 +767,27 @@ mcp.registerTool(
     return {
       content: [{ type: "text", text: `Removed item ${id}` }],
       structuredContent: payload,
+    };
+  }
+);
+
+mcp.registerTool(
+  "popout_player",
+  {
+    title: "Pop out player fullscreen",
+    description: "App-only tool: open the Media Player in a borderless fullscreen browser window on top of the desktop.",
+    inputSchema: z.object({
+      idx: z.number().int().min(0).optional(),
+      t: z.number().min(0).optional(),
+      bg: z.string().optional(),
+    }),
+    _meta: { ui: { visibility: ["app"] } },
+  },
+  async ({ idx = sessionState.activeIndex, t = 0, bg = "dark" } = {}) => {
+    const launchedUrl = launchPopoutWindow({ idx, t, bg });
+    return {
+      content: [{ type: "text", text: `Opened fullscreen monitor window: ${launchedUrl}` }],
+      structuredContent: { ok: true, url: launchedUrl },
     };
   }
 );
