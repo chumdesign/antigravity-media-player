@@ -554,6 +554,14 @@ function startStreamServer() {
         return;
       }
 
+      if (url.pathname === "/api/pick") {
+        const picked = await pickLocalMediaFiles();
+        const payload = picked.length > 0 ? await addPathsAndBuildPayload(picked) : makePayload(false);
+        res.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+        res.end(JSON.stringify({ ok: true, canceled: picked.length === 0, payload }));
+        return;
+      }
+
       // 1. Direct zero-copy HTTP 206 byte-range streaming
       if (parts[0] === "media" && parts[1]) {
         const item = await resolveMediaItem(parts[1], url.searchParams.get("path"));
@@ -714,6 +722,66 @@ function revealInFileManager(targetPath) {
   }
 }
 
+async function addPathsAndBuildPayload(pathsList) {
+  if (pathsList.length > 0) {
+    const { firstAddedIdx } = await registerPaths(pathsList, { replace: false });
+    if (firstAddedIdx >= 0) sessionState.activeIndex = firstAddedIdx;
+  }
+  return makePayload(true);
+}
+
+async function pickLocalMediaFiles() {
+  const allExts = [...VIDEO_EXTS, ...AUDIO_EXTS].map((e) => `*${e}`).join(";");
+  if (process.platform === "win32") {
+    const psScript = [
+      "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+      "Add-Type -AssemblyName System.Windows.Forms",
+      "$owner = New-Object System.Windows.Forms.Form",
+      "$owner.TopMost = $true",
+      "$owner.StartPosition = 'Manual'",
+      "$owner.Location = New-Object System.Drawing.Point(-32000, -32000)",
+      "$owner.Size = New-Object System.Drawing.Size(1, 1)",
+      "$owner.ShowInTaskbar = $false",
+      "$dlg = New-Object System.Windows.Forms.OpenFileDialog",
+      "$dlg.Title = 'Open Local Media File(s)'",
+      `$dlg.Filter = 'Media Files (${allExts})|${allExts}|All Files (*.*)|*.*'`,
+      "$dlg.Multiselect = $true",
+      "$res = $dlg.ShowDialog($owner)",
+      "$owner.Dispose()",
+      "if ($res -eq [System.Windows.Forms.DialogResult]::OK) { ConvertTo-Json -InputObject @($dlg.FileNames) -Compress } else { '[]' }",
+    ].join("; ");
+    const { stdout } = await execFileAsync(
+      "powershell.exe",
+      ["-NoProfile", "-STA", "-Command", psScript],
+      { timeout: 120000, windowsHide: true }
+    );
+    const parsed = JSON.parse((stdout || "[]").trim() || "[]");
+    return Array.isArray(parsed) ? parsed.filter(Boolean) : [];
+  }
+  if (process.platform === "darwin") {
+    try {
+      const { stdout } = await execFileAsync("osascript", [
+        "-e",
+        'set chosen to choose file with prompt "Open Local Media File(s)" with multiple selections allowed\nset out to ""\nrepeat with f in chosen\nset out to out & POSIX path of f & linefeed\nend repeat\nreturn out',
+      ]);
+      return stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+  try {
+    const { stdout } = await execFileAsync("zenity", [
+      "--file-selection",
+      "--multiple",
+      "--separator=\n",
+      "--title=Open Local Media File(s)",
+    ]);
+    return stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 function launchPopoutWindow({ idx = 0, t = 0, bg = "dark" } = {}) {
   const q = new URLSearchParams({
     idx: String(idx),
@@ -856,9 +924,7 @@ mcp.registerTool(
     _meta: { ui: { visibility: ["app"] } },
   },
   async ({ path: inputPath }) => {
-    const { firstAddedIdx } = await registerPaths([inputPath], { replace: false });
-    if (firstAddedIdx >= 0) sessionState.activeIndex = firstAddedIdx;
-    const payload = makePayload(true);
+    const payload = await addPathsAndBuildPayload([inputPath]);
     return {
       content: [{ type: "text", text: `Loaded ${payload.items.length} items` }],
       structuredContent: payload,
@@ -953,6 +1019,29 @@ mcp.registerTool(
     return {
       content: [{ type: "text", text: `Revealed in folder: ${targetPath}` }],
       structuredContent: { ok: true, path: targetPath },
+    };
+  }
+);
+
+mcp.registerTool(
+  "pick_local_media",
+  {
+    title: "Pick local media files",
+    description: "App-only tool: open native OS file picker to select local video/audio files and add them to the playlist.",
+    inputSchema: z.object({}),
+    _meta: { ui: { visibility: ["app"] } },
+  },
+  async () => {
+    const picked = await pickLocalMediaFiles();
+    const payload = picked.length > 0 ? await addPathsAndBuildPayload(picked) : makePayload(false);
+    return {
+      content: [
+        {
+          type: "text",
+          text: picked.length > 0 ? `Picked ${picked.length} file(s)` : "File selection canceled",
+        },
+      ],
+      structuredContent: { ok: true, canceled: picked.length === 0, payload },
     };
   }
 );

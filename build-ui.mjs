@@ -1250,7 +1250,7 @@ const html = `<!DOCTYPE html>
       <div class="add-drawer-inner">
         <div class="add-row">
           <input id="path-input" type="text" placeholder="Paste local video, audio, or folder path (e.g. /path/to/renders/final_4k.mp4)…" />
-          <button id="btn-add-path" class="btn-load" type="button">Load</button>
+          <button id="btn-add-path" class="btn-load" type="button" title="Load typed path or browse local files">Load</button>
           <button id="btn-close-add" class="tool-btn" type="button" title="Close path bar" aria-label="Close path bar">
             <svg class="ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
               <path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/>

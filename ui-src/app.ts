@@ -1156,9 +1156,38 @@ function wireControls() {
 
   const pathInput = $<HTMLInputElement>("path-input");
   const addBtn = $<HTMLButtonElement>("btn-add-path");
+  const pickLocalMedia = async (): Promise<{ ok: boolean; canceled?: boolean; payload?: PlaylistPayload }> => {
+    if (!isStandaloneHttp) {
+      try {
+        const res = await app.callServerTool({ name: "pick_local_media", arguments: {} });
+        const sc = res?.structuredContent as { ok?: boolean; canceled?: boolean; payload?: PlaylistPayload } | undefined;
+        if (sc?.ok) return { ok: true, canceled: sc.canceled, payload: sc.payload };
+      } catch {
+        // Fall through to HTTP origin fallback
+      }
+    }
+    const origin = isStandaloneHttp ? window.location.origin : state.streamOrigin;
+    if (!origin) throw new Error("Local server not ready");
+    const resp = await fetch(`${origin}/api/pick`);
+    return (await resp.json()) as { ok: boolean; canceled?: boolean; payload?: PlaylistPayload };
+  };
   const doAddPath = async () => {
     const raw = pathInput.value.trim().replace(/^["']|["']$/g, "");
-    if (!raw) return;
+    if (!raw) {
+      setStatus("Choose file(s)…", "busy");
+      try {
+        const res = await pickLocalMedia();
+        if (res.canceled || !res.payload) {
+          setStatus(state.items[state.activeIndex]?.name || "Ready", "ok");
+          return;
+        }
+        state.addDrawerManual = false;
+        applyPayload(res.payload, true);
+      } catch (err) {
+        setStatus(`Browse failed: ${String(err)}`, "err");
+      }
+      return;
+    }
     setStatus("Loading path…", "busy");
     try {
       const payload = await callBackend("add", raw);
